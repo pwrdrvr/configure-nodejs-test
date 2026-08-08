@@ -56,7 +56,10 @@ test('buildResult resolves pnpm from packageManager metadata', () => {
 
     assert.equal(result.packageManager, 'pnpm');
     assert.equal(result.packageManagerVersion, '10.12.1');
-    assert.equal(result.installCommand, 'pnpm install --frozen-lockfile');
+    assert.equal(
+      result.installCommand,
+      'pnpm install --frozen-lockfile --store-dir .pnpm-store',
+    );
     assert.equal(result.managerCacheKey, 'pnpm-10.12.1');
   });
 });
