@@ -10,3 +10,15 @@ It also covers the two Node.js version behaviors a consumer can trip over:
 - **Major separation.** `NODE_MODULE_VERSION` changes with each Node.js major, and for npm and Yarn the action skips installation entirely on a cache hit. The `Node Major Separation` job proves a tree installed under Node 22 is never restored under Node 24, and that each major still restores its own entry.
 
 Run the workflow with `workflow_dispatch` and a `configure-nodejs-ref` to validate a branch or tag before it is released.
+
+The Corepack matrix checks pinned pnpm and Yarn on Linux, macOS, and Windows.
+It removes local Corepack and dependency caches before lookup-only and warm
+restore checks, and disables Corepack networking during activation. A second
+dependency cache key verifies the Corepack cache is independent. All platforms
+also run the harness and checked-out action unit tests.
+
+Dispatch `CI` with `configure-nodejs-ref` set to a full commit SHA. Set
+`require-corepack-cache-miss` to true for a fresh branch's initial cold run;
+leave it false for subsequent warm runs. The initial cache probe is recorded
+in either case. Corepack networking is disabled, while dependency installation
+may still use its registry.

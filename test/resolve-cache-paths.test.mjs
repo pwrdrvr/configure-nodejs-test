@@ -38,7 +38,7 @@ test('resolveWorkingDirectory resolves nested directories relative to the reposi
     const result = resolveWorkingDirectory(tempDir, 'fixtures/npm-basic');
 
     assert.equal(result.workingDirectory, 'fixtures/npm-basic');
-    assert.match(result.absoluteWorkingDirectory, /fixtures\/npm-basic$/);
+    assert.equal(result.absoluteWorkingDirectory, path.join(tempDir, 'fixtures', 'npm-basic'));
   });
 });
 

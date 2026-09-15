@@ -6,3 +6,6 @@ fixtures/*/.pnp.*
 fixtures/*/.yarn/install-state.gz
 fixtures/*/.yarn/cache/
 .pnpm-store/
+
+configure-nodejs/
+.local/

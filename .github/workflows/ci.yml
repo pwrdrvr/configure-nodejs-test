@@ -13,13 +13,23 @@ on:
         required: false
         type: string
 
+      require-corepack-cache-miss:
+        description: Require an empty remote Corepack cache for the cold preparation test
+        default: false
+        required: false
+        type: boolean
+
 env:
   CONFIGURE_NODEJS_REF: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.configure-nodejs-ref || 'main' }}
 
 jobs:
   unit:
-    name: Unit Tests
-    runs-on: ubuntu-latest
+    name: Unit Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v6
 
@@ -35,11 +45,15 @@ jobs:
           node-version: 22.x
 
       - name: Run unit tests
+        run: node --test test/*.test.mjs
+
+      - name: Run action unit tests
+        working-directory: configure-nodejs
         run: npm test
 
   fixture-lookup:
     name: Fixture Lookup (${{ matrix.package-manager }})
-    needs: unit
+    needs: corepack-cache
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -319,3 +333,191 @@ jobs:
           test "$CACHE_HIT" = "true"
           test "$NODE_MAJOR" = "22"
           node check.mjs
+
+  corepack-cache:
+    name: Corepack cache (${{ matrix.os }}, ${{ matrix.manager }})
+    needs: unit
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        manager: [pnpm, yarn]
+    env:
+      FIXTURE: fixtures/${{ matrix.manager }}-basic
+      SUFFIX: corepack-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Checkout exact action revision
+        uses: actions/checkout@v6
+        with:
+          repository: pwrdrvr/configure-nodejs
+          ref: ${{ env.CONFIGURE_NODEJS_REF }}
+          path: configure-nodejs
+
+      - name: Record tested revision and isolate Corepack home
+        id: metadata
+        uses: actions/github-script@v8
+        env:
+          RUNNER_PLATFORM: ${{ runner.os }}
+          RUNNER_CPU: ${{ runner.arch }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const { pathToFileURL } = require('url');
+            const sha = (await exec.getExecOutput('git', ['-C', 'configure-nodejs', 'rev-parse', 'HEAD'])).stdout.trim();
+            if (/^[a-f0-9]{40}$/.test(process.env.CONFIGURE_NODEJS_REF)) {
+              require('assert/strict').equal(sha, process.env.CONFIGURE_NODEJS_REF);
+            }
+            await core.summary.addHeading('Tested action revision').addRaw(sha).write();
+            const { packageManager } = JSON.parse(fs.readFileSync(path.join(process.env.FIXTURE, 'package.json')));
+            const [manager, version] = packageManager.split('@');
+            const { resolveCorepackCache } = await import(pathToFileURL(path.resolve('configure-nodejs/scripts/resolve-corepack-cache.mjs')).href);
+            const result = resolveCorepackCache({ manager, version, runnerTemp: process.env.RUNNER_TEMP, os: process.env.RUNNER_PLATFORM, arch: process.env.RUNNER_CPU });
+            require('assert/strict').ok(result);
+            fs.rmSync(result.home, { recursive: true, force: true });
+            core.setOutput('key', result.key);
+            core.setOutput('home', result.home);
+            core.setOutput('version', version);
+
+      - name: Probe initial Corepack cache
+        id: initial
+        uses: actions/cache/restore@v5
+        with:
+          key: ${{ steps.metadata.outputs.key }}
+          path: ${{ steps.metadata.outputs.home }}
+          lookup-only: true
+
+      - name: Require cold remote cache when requested
+        if: inputs.require-corepack-cache-miss
+        shell: bash
+        env:
+          HIT: ${{ steps.initial.outputs.cache-hit }}
+        run: test "$HIT" != "true"
+
+      - name: Prepare pinned manager and dependencies through lookup-only miss
+        id: prime
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}
+          lookup-only: "true"
+
+      - name: Validate cold preparation
+        uses: actions/github-script@v8
+        env:
+          HIT: ${{ steps.prime.outputs.cache-hit }}
+          EXPECTED_HOME: ${{ steps.metadata.outputs.home }}
+          EXPECTED_VERSION: ${{ steps.metadata.outputs.version }}
+          ACTUAL_VERSION: ${{ steps.prime.outputs.package-manager-version }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            const fs = require('fs');
+            assert.notEqual(process.env.HIT, 'true');
+            assert.equal(process.env.ACTUAL_VERSION, process.env.EXPECTED_VERSION);
+            assert.equal(process.env.COREPACK_HOME, process.env.EXPECTED_HOME);
+            assert.ok(fs.existsSync(process.env.COREPACK_HOME));
+            await exec.exec('node', ['check.mjs'], { cwd: process.env.FIXTURE });
+
+      - name: Delete all local caches and disable Corepack network
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            fs.rmSync(process.env.COREPACK_HOME, { recursive: true, force: true });
+            for (const name of ['node_modules', '.pnpm-store', '.yarn']) {
+              fs.rmSync(path.join(process.env.FIXTURE, name), { recursive: true, force: true });
+            }
+            core.exportVariable('COREPACK_ENABLE_NETWORK', '0');
+
+      - name: Lookup-only hit with empty Corepack home
+        id: probe
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}
+          lookup-only: "true"
+
+      - name: Assert lookup skips Corepack and dependency materialization
+        uses: actions/github-script@v8
+        env:
+          HIT: ${{ steps.probe.outputs.cache-hit }}
+          ACTIVATION: ${{ steps.probe.outputs.package-manager-activation-duration-ms }}
+          SETUP: ${{ steps.probe.outputs.setup-node-duration-ms }}
+          INSTALL: ${{ steps.probe.outputs.install-duration-ms }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            const fs = require('fs');
+            const path = require('path');
+            assert.equal(process.env.HIT, 'true');
+            for (const phase of ['ACTIVATION', 'SETUP', 'INSTALL']) assert.equal(process.env[phase], '0');
+            assert.equal(fs.existsSync(process.env.COREPACK_HOME), false);
+            for (const name of ['node_modules', '.pnpm-store', '.yarn']) {
+              assert.equal(fs.existsSync(path.join(process.env.FIXTURE, name)), false);
+            }
+
+      - name: Restore Corepack and dependencies with offline activation
+        id: restore
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}
+
+      - name: Validate offline warm restore
+        uses: actions/github-script@v8
+        env:
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+          EXPECTED_VERSION: ${{ steps.metadata.outputs.version }}
+          MANAGER: ${{ matrix.manager }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            assert.equal(process.env.HIT, 'true');
+            assert.equal(process.env.COREPACK_ENABLE_NETWORK, '0');
+            const result = await exec.getExecOutput('corepack', [process.env.MANAGER, '--version'], { cwd: process.env.FIXTURE });
+            assert.equal(result.stdout.trim(), process.env.EXPECTED_VERSION);
+            await exec.exec('node', ['check.mjs'], { cwd: process.env.FIXTURE });
+
+      - name: Delete local caches again
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            fs.rmSync(process.env.COREPACK_HOME, { recursive: true, force: true });
+            for (const name of ['node_modules', '.pnpm-store', '.yarn']) {
+              fs.rmSync(path.join(process.env.FIXTURE, name), { recursive: true, force: true });
+            }
+
+      - name: Reuse Corepack cache across a dependency cache miss
+        id: independent
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}-different-dependencies
+
+      - name: Validate independent caches
+        uses: actions/github-script@v8
+        env:
+          HIT: ${{ steps.independent.outputs.cache-hit }}
+        with:
+          script: |
+            require('assert/strict').notEqual(process.env.HIT, 'true');
+            require('assert/strict').equal(process.env.COREPACK_ENABLE_NETWORK, '0');
+            await exec.exec('node', ['check.mjs'], { cwd: process.env.FIXTURE });
+            await core.summary.addHeading('Corepack cache validation passed').addList([
+              'Pinned manager prepared on dependency miss',
+              'Lookup-only hit skipped setup, activation, install, and materialization',
+              'Deleted COREPACK_HOME restored with COREPACK_ENABLE_NETWORK=0',
+              'Dependency cache restored and installed dependency executed',
+              'Corepack cache reused offline with a different dependency cache key',
+            ]).write();
