@@ -18,7 +18,7 @@ for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
       const restores = text.match(/##\[group\]Run actions\/cache\/restore@v5/g) ?? [];
       const saves = text.match(/##\[group\]Run actions\/cache\/save@v5/g) ?? [];
       assert.equal(restores.length, 1, `${job} / ${phase}: only dependency restore may run`);
-      assert.equal(saves.length, 0, `${job} / ${phase}: warm dependency hit must not save either cache`);
+      assert.equal(saves.length, phase === phases[0] ? 1 : 0, `${job} / ${phase}: only the cold opt-out dependency cache may be saved`);
       assert.doesNotMatch(text, /key: corepack-v1-/);
       assert.match(text, /\[command\].*corepack(?:\.cmd)? prepare/);
       assert.match(text, new RegExp(`Preparing ${manager}@`));

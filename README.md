@@ -33,4 +33,6 @@ After each compatibility run, save `gh run view RUN_ID --repo
 pwrdrvr/configure-nodejs-test --log` output and run
 `node scripts/assert-corepack-compat-logs.mjs LOG_FILE`. This required evidence
 check asserts that each compatibility invocation activated the pinned manager,
-ran only the dependency cache restore, and ran no Corepack cache restore/save.
+ran only dependency cache operations, and ran no Corepack cache restore/save.
+The opt-out test runs first with genuinely unset home variables: an empty
+`COREPACK_HOME` is an invalid path to Corepack, not its default home.
