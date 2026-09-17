@@ -568,6 +568,11 @@ jobs:
           script: |
             const path = require('path');
             const fs = require('fs');
+            // The preceding default-cache checks intentionally materialized this
+            // directory. Remove it so the caller test detects new action effects.
+            require('assert/strict').equal(process.env.COREPACK_HOME, process.env.CONFIGURE_NODEJS_MANAGED_COREPACK_HOME);
+            fs.rmSync(process.env.COREPACK_HOME, { recursive: true, force: true });
+            require('assert/strict').equal(fs.existsSync(process.env.COREPACK_HOME), false);
             const home = path.join(process.env.RUNNER_TEMP, 'caller corepack home');
             fs.rmSync(home, { recursive: true, force: true });
             await exec.exec('corepack', ['prepare', `${process.env.MANAGER}@${process.env.VERSION}`, '--activate'], {
