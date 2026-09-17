@@ -521,3 +521,198 @@ jobs:
               'Dependency cache restored and installed dependency executed',
               'Corepack cache reused offline with a different dependency cache key',
             ]).write();
+
+      - name: Reset homes for explicit opt-out
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            fs.rmSync(process.env.COREPACK_HOME, { recursive: true, force: true });
+            core.exportVariable('COREPACK_HOME', '');
+            core.exportVariable('CONFIGURE_NODEJS_MANAGED_COREPACK_HOME', '');
+            core.exportVariable('COREPACK_ENABLE_NETWORK', '1');
+
+      - name: Compatibility opt-out activation
+        id: optout
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}
+          cache-corepack: "false"
+
+      - name: Assert opt-out has no managed environment or home effects
+        uses: actions/github-script@v8
+        env:
+          MANAGED_HOME: ${{ steps.metadata.outputs.home }}
+          HIT: ${{ steps.optout.outputs.cache-hit }}
+          MANAGER: ${{ matrix.manager }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            assert.equal(process.env.HIT, 'true');
+            assert.equal(process.env.COREPACK_HOME, '');
+            assert.equal(process.env.CONFIGURE_NODEJS_MANAGED_COREPACK_HOME, '');
+            assert.equal(require('fs').existsSync(process.env.MANAGED_HOME), false);
+            const result = await exec.getExecOutput('corepack', [process.env.MANAGER, '--version'], { cwd: process.env.FIXTURE });
+            assert.equal(result.stdout.trim(), process.env.VERSION);
+            await exec.exec('node', ['check.mjs'], { cwd: process.env.FIXTURE });
+
+      - name: Prepopulate a caller-owned home independently
+        id: caller
+        uses: actions/github-script@v8
+        env:
+          MANAGER: ${{ matrix.manager }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+        with:
+          script: |
+            const path = require('path');
+            const fs = require('fs');
+            const home = path.join(process.env.RUNNER_TEMP, 'caller corepack home');
+            fs.rmSync(home, { recursive: true, force: true });
+            await exec.exec('corepack', ['prepare', `${process.env.MANAGER}@${process.env.VERSION}`, '--activate'], {
+              cwd: process.env.FIXTURE,
+              env: { ...process.env, COREPACK_HOME: home, COREPACK_ENABLE_NETWORK: '1' },
+            });
+            fs.writeFileSync(path.join(home, 'caller-owned.txt'), 'preserve caller content');
+            core.setOutput('home', home);
+            core.exportVariable('COREPACK_HOME', home);
+            core.exportVariable('COREPACK_ENABLE_NETWORK', '0');
+
+      - name: Compatibility caller home offline activation
+        id: caller-first
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}
+
+      - name: Assert caller home is preserved without managed caching
+        uses: actions/github-script@v8
+        env:
+          EXPECTED_HOME: ${{ steps.caller.outputs.home }}
+          MANAGED_HOME: ${{ steps.metadata.outputs.home }}
+          MANAGER: ${{ matrix.manager }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            const fs = require('fs');
+            assert.equal(process.env.COREPACK_HOME, process.env.EXPECTED_HOME);
+            assert.equal(process.env.CONFIGURE_NODEJS_MANAGED_COREPACK_HOME, '');
+            assert.equal(fs.existsSync(process.env.MANAGED_HOME), false);
+            assert.equal(fs.readFileSync(require('path').join(process.env.COREPACK_HOME, 'caller-owned.txt'), 'utf8'), 'preserve caller content');
+            assert.equal(process.env.COREPACK_ENABLE_NETWORK, '0');
+            const result = await exec.getExecOutput('corepack', [process.env.MANAGER, '--version'], { cwd: process.env.FIXTURE });
+            assert.equal(result.stdout.trim(), process.env.VERSION);
+
+      - name: Return to action-managed caching
+        uses: actions/github-script@v8
+        with:
+          script: core.exportVariable('COREPACK_HOME', '');
+
+      - name: Restore action-owned home again offline
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}
+
+      - name: Replace an earlier action-owned home with a caller home
+        uses: actions/github-script@v8
+        env:
+          CALLER_HOME: ${{ steps.caller.outputs.home }}
+          MANAGED_HOME: ${{ steps.metadata.outputs.home }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            assert.equal(process.env.COREPACK_HOME, process.env.MANAGED_HOME);
+            assert.equal(process.env.CONFIGURE_NODEJS_MANAGED_COREPACK_HOME, process.env.MANAGED_HOME);
+            require('fs').rmSync(process.env.MANAGED_HOME, { recursive: true, force: true });
+            core.exportVariable('COREPACK_HOME', process.env.CALLER_HOME);
+
+      - name: Compatibility caller override after managed activation
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}
+
+      - name: Assert caller override wins over the managed marker
+        uses: actions/github-script@v8
+        env:
+          CALLER_HOME: ${{ steps.caller.outputs.home }}
+          MANAGED_HOME: ${{ steps.metadata.outputs.home }}
+          MANAGER: ${{ matrix.manager }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            const fs = require('fs');
+            assert.equal(process.env.COREPACK_HOME, process.env.CALLER_HOME);
+            assert.equal(process.env.CONFIGURE_NODEJS_MANAGED_COREPACK_HOME, process.env.MANAGED_HOME);
+            assert.equal(fs.existsSync(process.env.MANAGED_HOME), false);
+            assert.equal(fs.readFileSync(require('path').join(process.env.COREPACK_HOME, 'caller-owned.txt'), 'utf8'), 'preserve caller content');
+            assert.equal(process.env.COREPACK_ENABLE_NETWORK, '0');
+            const result = await exec.getExecOutput('corepack', [process.env.MANAGER, '--version'], { cwd: process.env.FIXTURE });
+            assert.equal(result.stdout.trim(), process.env.VERSION);
+            await exec.exec('node', ['check.mjs'], { cwd: process.env.FIXTURE });
+
+      - name: Switch pinned version from the action-managed home
+        uses: actions/github-script@v8
+        env:
+          MANAGED_HOME: ${{ steps.metadata.outputs.home }}
+          MANAGER: ${{ matrix.manager }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const file = path.join(process.env.FIXTURE, 'package.json');
+            const pkg = JSON.parse(fs.readFileSync(file));
+            const version = process.env.MANAGER === 'pnpm' ? '10.12.2' : '4.6.1';
+            pkg.packageManager = `${process.env.MANAGER}@${version}`;
+            fs.writeFileSync(file, JSON.stringify(pkg, null, 2));
+            core.exportVariable('COMPAT_VERSION', version);
+            core.exportVariable('COREPACK_HOME', process.env.MANAGED_HOME);
+            core.exportVariable('COREPACK_ENABLE_NETWORK', '1');
+
+      - name: Prepare changed version with managed marker
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}-version-change
+
+      - name: Assert version change chose a different managed home then delete it
+        uses: actions/github-script@v8
+        env:
+          OLD_HOME: ${{ steps.metadata.outputs.home }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            assert.notEqual(process.env.COREPACK_HOME, process.env.OLD_HOME);
+            assert.equal(process.env.COREPACK_HOME, process.env.CONFIGURE_NODEJS_MANAGED_COREPACK_HOME);
+            assert.ok(require('fs').existsSync(process.env.COREPACK_HOME));
+            require('fs').rmSync(process.env.COREPACK_HOME, { recursive: true, force: true });
+            core.exportVariable('COREPACK_ENABLE_NETWORK', '0');
+
+      - name: Restore changed version from managed cache offline
+        uses: ./configure-nodejs
+        with:
+          node-version: 24.14.1
+          working-directory: ${{ env.FIXTURE }}
+          cache-key-suffix: ${{ env.SUFFIX }}-version-change
+
+      - name: Validate changed version offline
+        uses: actions/github-script@v8
+        env:
+          MANAGER: ${{ matrix.manager }}
+        with:
+          script: |
+            const assert = require('assert/strict');
+            assert.equal(process.env.COREPACK_ENABLE_NETWORK, '0');
+            assert.equal(process.env.COREPACK_HOME, process.env.CONFIGURE_NODEJS_MANAGED_COREPACK_HOME);
+            const result = await exec.getExecOutput('corepack', [process.env.MANAGER, '--version'], { cwd: process.env.FIXTURE });
+            assert.equal(result.stdout.trim(), process.env.COMPAT_VERSION);
+            await exec.exec('node', ['check.mjs'], { cwd: process.env.FIXTURE });

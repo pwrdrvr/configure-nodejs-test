@@ -22,3 +22,15 @@ Dispatch `CI` with `configure-nodejs-ref` set to a full commit SHA. Set
 leave it false for subsequent warm runs. The initial cache probe is recorded
 in either case. Corepack networking is disabled, while dependency installation
 may still use its registry.
+
+Compatibility checks additionally cover `cache-corepack: false`, an independently
+prepopulated caller home (including a path containing spaces), caller overrides
+after an action-owned invocation, and switching pinned manager versions while
+preserving managed ownership. Caller-home activation runs with Corepack network
+access disabled; dependency registry access is separate and remains allowed.
+
+After each compatibility run, save `gh run view RUN_ID --repo
+pwrdrvr/configure-nodejs-test --log` output and run
+`node scripts/assert-corepack-compat-logs.mjs LOG_FILE`. This required evidence
+check asserts that each compatibility invocation activated the pinned manager,
+ran only the dependency cache restore, and ran no Corepack cache restore/save.
